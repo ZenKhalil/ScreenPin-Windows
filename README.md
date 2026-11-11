@@ -1,6 +1,22 @@
-# ScreenPin for Windows
+# ScreenPin
 
-A portable tool for repeatable captures of saved screen regions.
+ScreenPin captures the same screen area each time you need a screenshot. Save named regions with exact pixel coordinates and export them as PNG files.
+
+## Getting started
+
+Download **ScreenPin.exe** from [Releases](https://github.com/ZenKhalil/ScreenPin-Windows/releases) and run it on Windows 10 or 11 with .NET Framework 4.8 or later. Choose an area on screen, give it a name and select **Save preset**. Click **Capture PNG** or press **Ctrl + Shift + F8** while ScreenPin is open.
+
+The default destination is your Pictures folder under `ScreenPin`. Settings live in `%LOCALAPPDATA%\ScreenPin\settings.xml`. Presets use physical desktop pixels, so check their placement after rearranging monitors.
+
+## Build
+
+From a Windows PowerShell prompt in this directory, run:
+
+```powershell
+.\build.ps1
+```
+
+The script uses the installed .NET Framework C# compiler and writes `ScreenPin.exe` in this directory.
 
 ## Project history
 

@@ -5,7 +5,7 @@ if (!(Test-Path -LiteralPath $compiler)) {
 }
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    & $compiler /nologo /target:winexe /platform:anycpu /optimize+ /warnaserror+ /win32manifest:app.manifest /win32icon:ScreenPin.ico /out:ScreenPin.exe /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Xml.dll Program.cs MainForm.cs RegionMap.cs Capture.cs Settings.cs
+    & $compiler /nologo /target:winexe /platform:anycpu /optimize+ /warnaserror+ /win32manifest:app.manifest /win32icon:ScreenPin.ico /out:ScreenPin.exe /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Xml.dll Program.cs MainForm.cs RegionMap.cs Capture.cs Settings.cs ShapeEditor.cs ShapeGeometry.cs
     if ($LASTEXITCODE -ne 0) { throw 'ScreenPin compilation failed.' }
 } finally {
     Pop-Location

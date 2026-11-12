@@ -12,6 +12,8 @@ namespace ScreenPin
     {
         public string Name { get; set; }
         public Rectangle Bounds { get; set; }
+        public ShapeKind Shape { get; set; }
+        public PointF[] Outline { get; set; }
     }
 
     public sealed class AppSettings
@@ -19,6 +21,7 @@ namespace ScreenPin
         private const int MaxSettingsBytes = 4 * 1024 * 1024;
         private readonly string settingsPath;
         private byte[] savedContents;
+        private bool loadedVersionOne;
 
         public List<CapturePreset> Presets { get; private set; }
         public string SelectedName { get; set; }
@@ -89,6 +92,25 @@ namespace ScreenPin
             return value;
         }
 
+        private static PointF[] ReadOutline(string text)
+        {
+            if (text.Length == 0) return null;
+            string[] pairs = text.Split(new[] { ' ' }, ShapeGeometry.MaxVertices + 1, StringSplitOptions.RemoveEmptyEntries);
+            if (pairs.Length > ShapeGeometry.MaxVertices) throw new InvalidDataException("A saved outline has too many points.");
+            PointF[] outline = new PointF[pairs.Length];
+            for (int i = 0; i < pairs.Length; i++)
+            {
+                int comma = pairs[i].IndexOf(',');
+                float x, y;
+                if (comma < 1 || !Single.TryParse(pairs[i].Substring(0, comma), NumberStyles.Float,
+                        CultureInfo.InvariantCulture, out x) || !Single.TryParse(pairs[i].Substring(comma + 1),
+                        NumberStyles.Float, CultureInfo.InvariantCulture, out y))
+                    throw new InvalidDataException("A saved outline has an invalid point.");
+                outline[i] = new PointF(x, y);
+            }
+            return outline;
+        }
+
         private void Parse(byte[] bytes)
         {
             XmlDocument doc = new XmlDocument();
@@ -100,8 +122,10 @@ namespace ScreenPin
             using (XmlReader reader = XmlReader.Create(data, options))
                 doc.Load(reader);
             XmlElement root = doc.DocumentElement;
-            if (root == null || root.Name != "screenPin" || root.GetAttribute("version") != "1")
+            string version = root == null ? "" : root.GetAttribute("version");
+            if (root == null || root.Name != "screenPin" || (version != "1" && version != "2"))
                 throw new InvalidDataException("Unrecognized preset file format.");
+            loadedVersionOne = version == "1";
 
             OutputFolder = root.GetAttribute("outputFolder");
             SelectedName = root.GetAttribute("selected");
@@ -111,8 +135,14 @@ namespace ScreenPin
                 XmlElement item = child as XmlElement;
                 if (item == null || item.Name != "preset")
                     throw new InvalidDataException("Unrecognized entry in the preset list.");
+                ShapeKind shape = ShapeKind.Rectangle;
+                if (version == "2" && (!Enum.TryParse(item.GetAttribute("shape"), out shape) ||
+                        !Enum.IsDefined(typeof(ShapeKind), shape) || shape.ToString() != item.GetAttribute("shape")))
+                    throw new InvalidDataException("Unrecognized capture shape.");
                 Presets.Add(new CapturePreset {
                     Name = item.GetAttribute("name"),
+                    Shape = shape,
+                    Outline = version == "2" ? ReadOutline(item.GetAttribute("outline")) : null,
                     Bounds = new Rectangle(ReadNumber(item, "x"), ReadNumber(item, "y"),
                         ReadNumber(item, "width"), ReadNumber(item, "height"))
                 });
@@ -133,10 +163,7 @@ namespace ScreenPin
             {
                 if (preset == null || String.IsNullOrWhiteSpace(preset.Name) || !names.Add(preset.Name))
                     throw new InvalidDataException("Give each region its own name.");
-                Rectangle r = preset.Bounds;
-                if (r.Width < 1 || r.Height < 1 || (long)r.X + r.Width > Int32.MaxValue ||
-                    (long)r.Y + r.Height > Int32.MaxValue)
-                    throw new InvalidDataException("The region size or position is invalid.");
+                ShapeGeometry.Validate(preset);
             }
             if (!String.IsNullOrEmpty(SelectedName) && !names.Contains(SelectedName))
                 throw new InvalidDataException("The selected region is missing from the preset list.");
@@ -150,7 +177,7 @@ namespace ScreenPin
                 using (XmlWriter writer = XmlWriter.Create(buffer, new XmlWriterSettings { Indent = true }))
                 {
                     writer.WriteStartElement("screenPin");
-                    writer.WriteAttributeString("version", "1");
+                    writer.WriteAttributeString("version", "2");
                     writer.WriteAttributeString("outputFolder", OutputFolder);
                     writer.WriteAttributeString("selected", SelectedName ?? "");
                     foreach (CapturePreset preset in Presets)
@@ -161,6 +188,10 @@ namespace ScreenPin
                         writer.WriteAttributeString("y", XmlConvert.ToString(preset.Bounds.Y));
                         writer.WriteAttributeString("width", XmlConvert.ToString(preset.Bounds.Width));
                         writer.WriteAttributeString("height", XmlConvert.ToString(preset.Bounds.Height));
+                        writer.WriteAttributeString("shape", preset.Shape.ToString());
+                        if (preset.Shape == ShapeKind.Freeform)
+                            writer.WriteAttributeString("outline", String.Join(" ", preset.Outline.Select(p =>
+                                XmlConvert.ToString(p.X) + "," + XmlConvert.ToString(p.Y))));
                         writer.WriteEndElement();
                     }
                     writer.WriteEndElement();
@@ -192,8 +223,13 @@ namespace ScreenPin
                         file.Flush(true);
                     }
                     if (current == null) File.Move(temp, settingsPath);
-                    else File.Replace(temp, settingsPath, null);
+                    else
+                    {
+                        string backup = Path.Combine(directory, "settings.v1.xml");
+                        File.Replace(temp, settingsPath, loadedVersionOne && !File.Exists(backup) ? backup : null);
+                    }
                     savedContents = next;
+                    loadedVersionOne = false;
                 }
                 finally
                 {

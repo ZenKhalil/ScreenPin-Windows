@@ -46,9 +46,16 @@ namespace ScreenPin
 
         public static Rectangle? PickRegion()
         {
+            CapturePreset region = PickRegion(new CapturePreset { Shape = ShapeKind.Rectangle });
+            return region == null ? (Rectangle?)null : region.Bounds;
+        }
+
+        public static CapturePreset PickRegion(CapturePreset initial)
+        {
+            if (initial == null) throw new ArgumentNullException("initial");
             Rectangle desktop = SystemInformation.VirtualScreen;
             using (Bitmap snapshot = ReadScreen(desktop))
-            using (RegionPicker picker = new RegionPicker(desktop, snapshot))
+            using (ShapeEditor picker = new ShapeEditor(desktop, snapshot, initial))
             {
                 return picker.ShowDialog() == DialogResult.OK ? picker.Selection : null;
             }
@@ -90,6 +97,13 @@ namespace ScreenPin
 
         public static void SavePng(Rectangle bounds, string path)
         {
+            SavePng(new CapturePreset { Bounds = bounds, Shape = ShapeKind.Rectangle }, path);
+        }
+
+        public static void SavePng(CapturePreset preset, string path)
+        {
+            ShapeGeometry.Validate(preset);
+            Rectangle bounds = preset.Bounds;
             if (!IsOnScreen(bounds))
                 throw new ArgumentOutOfRangeException("bounds", "This region extends outside the connected displays.");
 
@@ -102,7 +116,7 @@ namespace ScreenPin
                 using (FileStream output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     ownsTemporary = true;
-                    bitmap.Save(output, ImageFormat.Png);
+                    WritePng(bitmap, preset, output);
                 }
                 // A same-directory move publishes a complete PNG and fails if the name is taken.
                 File.Move(temporary, destination);
@@ -112,6 +126,16 @@ namespace ScreenPin
             {
                 if (ownsTemporary) File.Delete(temporary);
             }
+        }
+
+        internal static void WritePng(Bitmap source, CapturePreset preset, Stream output)
+        {
+            if (preset.Shape == ShapeKind.Circle || preset.Shape == ShapeKind.Freeform)
+            {
+                using (Bitmap mask = ShapeGeometry.Mask(source, preset))
+                    mask.Save(output, ImageFormat.Png);
+            }
+            else source.Save(output, ImageFormat.Png);
         }
 
         private static Bitmap ReadScreen(Rectangle bounds)
@@ -148,138 +172,6 @@ namespace ScreenPin
             {
                 result.Dispose();
                 throw;
-            }
-        }
-
-        private sealed class RegionPicker : Form
-        {
-            private readonly Rectangle desktop;
-            private readonly Bitmap snapshot;
-            private readonly Rectangle hintDisplay;
-            private readonly Font hintFont = new Font("Segoe UI", 10, FontStyle.Bold);
-            private Point anchor;
-            private Rectangle selection;
-            private bool dragging;
-            private bool crossesGap;
-
-            public Rectangle? Selection { get; private set; }
-
-            public RegionPicker(Rectangle desktop, Bitmap snapshot)
-            {
-                this.desktop = desktop;
-                this.snapshot = snapshot;
-                hintDisplay = Screen.FromPoint(Cursor.Position).Bounds;
-                hintDisplay.Offset(-desktop.Left, -desktop.Top);
-                Text = "Select a screenshot region";
-                AutoScaleMode = AutoScaleMode.None;
-                StartPosition = FormStartPosition.Manual;
-                FormBorderStyle = FormBorderStyle.None;
-                ShowInTaskbar = false;
-                TopMost = true;
-                KeyPreview = true;
-                DoubleBuffered = true;
-                Bounds = desktop;
-                Cursor = Cursors.Cross;
-            }
-
-            protected override void OnShown(EventArgs e)
-            {
-                base.OnShown(e);
-                // WinForms can constrain the initial position to one monitor's work area.
-                Bounds = desktop;
-                Activate();
-            }
-
-            protected override void OnMouseDown(MouseEventArgs e)
-            {
-                base.OnMouseDown(e);
-                if (e.Button == MouseButtons.Right) { DialogResult = DialogResult.Cancel; return; }
-                if (e.Button != MouseButtons.Left) return;
-                dragging = true;
-                crossesGap = false;
-                anchor = ClampPoint(e.Location);
-                Capture = true;
-                SetSelection(anchor);
-            }
-
-            protected override void OnMouseMove(MouseEventArgs e)
-            {
-                base.OnMouseMove(e);
-                if (dragging) SetSelection(ClampPoint(e.Location));
-            }
-
-            protected override void OnMouseUp(MouseEventArgs e)
-            {
-                base.OnMouseUp(e);
-                if (!dragging || e.Button != MouseButtons.Left) return;
-                SetSelection(ClampPoint(e.Location));
-                dragging = false;
-                Capture = false;
-                Rectangle screenSelection = selection;
-                screenSelection.Offset(desktop.Location);
-                if (!IsOnScreen(screenSelection))
-                {
-                    crossesGap = true;
-                    selection = Rectangle.Empty;
-                    Invalidate();
-                    return;
-                }
-                Selection = screenSelection;
-                DialogResult = DialogResult.OK;
-            }
-
-            private Point ClampPoint(Point p)
-            {
-                return new Point(Math.Max(0, Math.Min(desktop.Width - 1, p.X)),
-                                 Math.Max(0, Math.Min(desktop.Height - 1, p.Y)));
-            }
-
-            private void SetSelection(Point current)
-            {
-                // Include each endpoint so edge pixels and single-pixel regions can be selected.
-                selection = Rectangle.FromLTRB(Math.Min(anchor.X, current.X), Math.Min(anchor.Y, current.Y),
-                                               Math.Max(anchor.X, current.X) + 1, Math.Max(anchor.Y, current.Y) + 1);
-                Invalidate();
-            }
-
-            protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
-            {
-                if (keyData != Keys.Escape) return base.ProcessCmdKey(ref msg, keyData);
-                DialogResult = DialogResult.Cancel;
-                return true;
-            }
-
-            protected override void OnPaint(PaintEventArgs e)
-            {
-                base.OnPaint(e);
-                Graphics graphics = e.Graphics;
-                graphics.DrawImageUnscaled(snapshot, 0, 0);
-                using (SolidBrush shade = new SolidBrush(Color.FromArgb(105, 10, 15, 22)))
-                    graphics.FillRectangle(shade, ClientRectangle);
-                string hint = crossesGap ? "Area includes a gap between displays. Drag again or press Esc." :
-                                           "Drag to select an area   |   Esc to cancel";
-                if (dragging)
-                {
-                    graphics.SetClip(selection, System.Drawing.Drawing2D.CombineMode.Intersect);
-                    graphics.DrawImageUnscaled(snapshot, 0, 0);
-                    graphics.ResetClip();
-                    using (Pen line = new Pen(Color.FromArgb(94, 236, 192), 2))
-                        graphics.DrawRectangle(line, selection.X, selection.Y, selection.Width - 1, selection.Height - 1);
-                    hint = string.Format("{0} × {1} px", selection.Width, selection.Height);
-                }
-                Size textSize = TextRenderer.MeasureText(hint, hintFont);
-                int hintX = hintDisplay.Left + (hintDisplay.Width - textSize.Width - 24) / 2;
-                Rectangle box = new Rectangle(hintX, hintDisplay.Top + 24, textSize.Width + 24, textSize.Height + 12);
-                using (SolidBrush background = new SolidBrush(Color.FromArgb(235, 27, 34, 42)))
-                    graphics.FillRectangle(background, box);
-                TextRenderer.DrawText(graphics, hint, hintFont, box, Color.White,
-                                      TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPrefix);
-            }
-
-            protected override void Dispose(bool disposing)
-            {
-                if (disposing) hintFont.Dispose();
-                base.Dispose(disposing);
             }
         }
     }

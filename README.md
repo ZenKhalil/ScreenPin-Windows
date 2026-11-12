@@ -8,6 +8,10 @@ Download **ScreenPin.exe** from [Releases](https://github.com/ZenKhalil/ScreenPi
 
 The default destination is your Pictures folder under `ScreenPin`. Settings live in `%LOCALAPPDATA%\ScreenPin\settings.xml`. Presets use physical desktop pixels, so check their placement after rearranging monitors.
 
+## Capture shapes
+
+Choose Rectangle, Square, Circle or Freeform, then **Edit on screen**. Drag inside a shape to move it or drag a corner to resize. Freeform accepts a traced outline. Circle and freeform captures have transparent backgrounds. Choose **Done** to return to the studio.
+
 ## Build
 
 From a Windows PowerShell prompt in this directory, run:

@@ -11,12 +11,8 @@ using System.Windows.Forms;
 
 namespace ScreenPin
 {
-    internal sealed class MainForm : Form
+    internal sealed partial class MainForm : Form
     {
-        private static readonly Color Ink = Color.FromArgb(33, 49, 64);
-        private static readonly Color Muted = Color.FromArgb(70, 87, 103);
-        private static readonly Color Blue = Color.FromArgb(22, 87, 165);
-        private static readonly Color Line = Color.FromArgb(191, 203, 213);
         private const int HotkeyId = 4078;
         private readonly AppSettings settings;
         private readonly ComboBox presets = new ComboBox();
@@ -27,12 +23,13 @@ namespace ScreenPin
         private readonly Label status = new Label();
         private readonly Label shortcut = new Label();
         private readonly ToolTip tip = new ToolTip();
-        private readonly Font headingFont = new Font("Segoe UI", 17, FontStyle.Bold);
-        private readonly Font captionFont = new Font("Segoe UI", 9);
-        private readonly Font buttonFont = new Font("Segoe UI", 10, FontStyle.Bold);
         private Button deleteButton;
         private CapturePreset current;
         private Rectangle initialBounds;
+        private ShapeKind draftShape;
+        private PointF[] draftOutline;
+        private Size freeformAspect;
+        private bool settingCoordinates;
         private string initialName;
         private bool updating;
         private bool busy;
@@ -56,156 +53,13 @@ namespace ScreenPin
             Text = "ScreenPin";
             Icon = Icon.ExtractAssociatedIcon(typeof(MainForm).Assembly.Location);
             BackColor = Color.White;
-            ForeColor = Ink;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(548, 524);
-            MinimumSize = new Size(455, 455);
-            BuildLayout();
+            BuildStudio();
             RefreshFolder();
             ShowPreset(settings.Presets.FirstOrDefault(p =>
                 String.Equals(p.Name, settings.SelectedName, StringComparison.OrdinalIgnoreCase))
                 ?? settings.Presets.FirstOrDefault());
             ResumeLayout(true);
-        }
-
-        private static TableLayoutPanel Row(params float[] widths)
-        {
-            TableLayoutPanel row = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty,
-                Padding = Padding.Empty, ColumnCount = widths.Length, RowCount = 1 };
-            row.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            foreach (float width in widths)
-                row.ColumnStyles.Add(width < 0 ? new ColumnStyle(SizeType.Percent, 1)
-                                               : new ColumnStyle(SizeType.Absolute, width));
-            return row;
-        }
-
-        private Button MakeButton(string id, string text, EventHandler click, bool primary)
-        {
-            Button button = new Button { Name = id, Text = text, Height = primary ? 39 : 31,
-                Dock = DockStyle.None, Anchor = AnchorStyles.Left | AnchorStyles.Right,
-                Margin = new Padding(6, 0, 0, 0), FlatStyle = FlatStyle.Flat,
-                BackColor = primary ? Blue : Color.White, ForeColor = primary ? Color.White : Ink,
-                UseVisualStyleBackColor = false, Cursor = Cursors.Hand, Font = primary ? buttonFont : Font };
-            button.FlatAppearance.BorderColor = primary ? Blue : Line;
-            button.Click += click;
-            return button;
-        }
-
-        private TableLayoutPanel WithLabel(string label, Control field)
-        {
-            TableLayoutPanel box = Row(-1);
-            box.RowCount = 2;
-            box.RowStyles.Clear();
-            box.RowStyles.Add(new RowStyle(SizeType.Absolute, 21));
-            box.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            box.Controls.Add(new Label { Text = label, AutoSize = false, Dock = DockStyle.Fill,
-                Margin = Padding.Empty, ForeColor = Muted, Font = captionFont }, 0, 0);
-            box.Controls.Add(field, 0, 1);
-            return box;
-        }
-
-        private void BuildLayout()
-        {
-            TableLayoutPanel body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1,
-                RowCount = 7, Padding = new Padding(20, 11, 20, 11), Margin = Padding.Empty };
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int height in new int[] { 50, 63, -1, 64, 61, 61, 60 })
-                body.RowStyles.Add(height < 0 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.Absolute, height));
-            Controls.Add(body);
-
-            TableLayoutPanel header = Row(-1, 150);
-            header.Controls.Add(new Label { Text = "Capture region", Font = headingFont, Dock = DockStyle.Fill,
-                TextAlign = ContentAlignment.MiddleLeft, Margin = Padding.Empty }, 0, 0);
-            header.Controls.Add(MakeButton("pickButton", "Select on screen", PickClicked, false), 1, 0);
-            body.Controls.Add(header, 0, 0);
-
-            TableLayoutPanel saved = Row(-1, 65, 76);
-            presets.Name = "presetPicker";
-            presets.AccessibleName = "Saved regions";
-            presets.DropDownStyle = ComboBoxStyle.DropDownList;
-            presets.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-            presets.Margin = Padding.Empty;
-            presets.SelectedIndexChanged += PresetChanged;
-            saved.Controls.Add(presets, 0, 0);
-            saved.Controls.Add(MakeButton("newPresetButton", "New", NewClicked, false), 1, 0);
-            deleteButton = MakeButton("deletePresetButton", "Delete", DeleteClicked, false);
-            saved.Controls.Add(deleteButton, 2, 0);
-            TableLayoutPanel savedField = WithLabel("Saved regions", saved);
-            savedField.Padding = new Padding(0, 3, 0, 5);
-            body.Controls.Add(savedField, 0, 1);
-            body.Controls.Add(map, 0, 2);
-            tip.SetToolTip(map, "Your connected displays and the selected area.");
-
-            TableLayoutPanel coordinates = Row(-1, -1, -1, -1);
-            string[] labels = { "Left (px)", "Top (px)", "Width (px)", "Height (px)" };
-            string[] ids = { "leftInput", "topInput", "widthInput", "heightInput" };
-            for (int i = 0; i < numbers.Length; i++)
-            {
-                NumericUpDown input = new NumericUpDown { Name = ids[i], AccessibleName = labels[i],
-                    Minimum = i < 2 ? Int32.MinValue : 1, Maximum = Int32.MaxValue,
-                    Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Margin = Padding.Empty };
-                numbers[i] = input;
-                input.ValueChanged += delegate { if (!updating) RefreshMap(); };
-                TableLayoutPanel field = WithLabel(labels[i], input);
-                if (i != 3) field.Margin = new Padding(0, 0, 9, 0);
-                coordinates.Controls.Add(field, i, 0);
-            }
-            body.Controls.Add(coordinates, 0, 3);
-
-            TableLayoutPanel naming = Row(-1, 116);
-            nameBox.Name = "nameInput";
-            nameBox.AccessibleName = "Region name";
-            nameBox.MaxLength = 80;
-            nameBox.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-            nameBox.Margin = Padding.Empty;
-            naming.Controls.Add(nameBox, 0, 0);
-            naming.Controls.Add(MakeButton("savePresetButton", "Save preset",
-                delegate { SaveDraft(false); }, false), 1, 0);
-            TableLayoutPanel nameField = WithLabel("Region name", naming);
-            nameField.Padding = new Padding(0, 0, 0, 8);
-            body.Controls.Add(nameField, 0, 4);
-
-            TableLayoutPanel destination = Row(-1, 94);
-            folder.Name = "outputFolderLink";
-            folder.Dock = DockStyle.Fill;
-            folder.TextAlign = ContentAlignment.MiddleLeft;
-            folder.AutoEllipsis = true;
-            folder.LinkColor = Blue;
-            folder.LinkBehavior = LinkBehavior.HoverUnderline;
-            folder.Margin = Padding.Empty;
-            folder.LinkClicked += OpenFolder;
-            destination.Controls.Add(folder, 0, 0);
-            destination.Controls.Add(MakeButton("changeFolderButton", "Change…", ChooseFolder, false), 1, 0);
-            TableLayoutPanel destinationField = WithLabel("Save screenshots to", destination);
-            destinationField.Padding = new Padding(0, 0, 0, 9);
-            body.Controls.Add(destinationField, 0, 5);
-
-            TableLayoutPanel actions = Row(-1, 150);
-            actions.Padding = new Padding(0, 6, 0, 0);
-            actions.Paint += delegate(object sender, PaintEventArgs e) {
-                using (Pen pen = new Pen(Line)) e.Graphics.DrawLine(pen, 0, 0, actions.Width, 0);
-            };
-            TableLayoutPanel feedback = Row(-1);
-            feedback.RowCount = 2;
-            feedback.RowStyles.Clear();
-            feedback.RowStyles.Add(new RowStyle(SizeType.Percent, 53));
-            feedback.RowStyles.Add(new RowStyle(SizeType.Percent, 47));
-            status.Name = "statusLabel";
-            status.Dock = DockStyle.Fill;
-            status.Margin = Padding.Empty;
-            status.TextAlign = ContentAlignment.BottomLeft;
-            status.AutoEllipsis = true;
-            shortcut.Font = captionFont;
-            shortcut.ForeColor = Muted;
-            shortcut.Dock = DockStyle.Fill;
-            shortcut.Margin = Padding.Empty;
-            shortcut.TextAlign = ContentAlignment.MiddleLeft;
-            shortcut.AutoEllipsis = true;
-            feedback.Controls.Add(status, 0, 0);
-            feedback.Controls.Add(shortcut, 0, 1);
-            actions.Controls.Add(feedback, 0, 0);
-            actions.Controls.Add(MakeButton("captureButton", "Capture PNG", CaptureClicked, true), 1, 0);
-            body.Controls.Add(actions, 0, 6);
         }
 
         private Rectangle DraftBounds
@@ -216,19 +70,92 @@ namespace ScreenPin
 
         private bool Dirty
         {
-            get { return nameBox.Text.Trim() != initialName || DraftBounds != initialBounds; }
+            get
+            {
+                ShapeKind originalShape = current == null ? ShapeKind.Rectangle : current.Shape;
+                if (nameBox.Text.Trim() != initialName || DraftBounds != initialBounds || draftShape != originalShape)
+                    return true;
+                return draftShape == ShapeKind.Freeform && !Object.ReferenceEquals(draftOutline, current.Outline) &&
+                    !(draftOutline ?? new PointF[0]).SequenceEqual(current.Outline ?? new PointF[0]);
+            }
         }
 
         private void SetBoundsFields(Rectangle r)
         {
-            numbers[0].Value = r.X;
-            numbers[1].Value = r.Y;
-            numbers[2].Value = r.Width;
-            numbers[3].Value = r.Height;
+            settingCoordinates = true;
+            try
+            {
+                numbers[0].Value = r.X;
+                numbers[1].Value = r.Y;
+                numbers[2].Value = r.Width;
+                numbers[3].Value = r.Height;
+            }
+            finally { settingCoordinates = false; }
             RefreshMap();
         }
 
-        private void RefreshMap() { map.RegionBounds = DraftBounds; }
+        private CapturePreset Draft()
+        {
+            return new CapturePreset { Name = nameBox.Text.Trim(), Bounds = DraftBounds,
+                Shape = draftShape, Outline = draftShape == ShapeKind.Freeform ? draftOutline : null };
+        }
+
+        private void RefreshMap() { map.Draft = Draft(); }
+
+        private static int ScaledLength(int length, int numerator, int denominator)
+        {
+            double scaled = Math.Round((double)length * numerator / denominator, MidpointRounding.AwayFromZero);
+            return (int)Math.Max(1, Math.Min(Int32.MaxValue, scaled));
+        }
+
+        private void CoordinatesEdited(object sender, EventArgs e)
+        {
+            if (updating || settingCoordinates) return;
+            settingCoordinates = true;
+            try
+            {
+                bool widthEdited = sender == numbers[2];
+                if (widthEdited || sender == numbers[3])
+                {
+                    NumericUpDown other = numbers[widthEdited ? 3 : 2];
+                    int value = (int)((NumericUpDown)sender).Value;
+                    if (draftShape == ShapeKind.Square || draftShape == ShapeKind.Circle)
+                        other.Value = value;
+                    else if (draftShape == ShapeKind.Freeform && freeformAspect.Width > 0 && freeformAspect.Height > 0)
+                        other.Value = widthEdited ? ScaledLength(value, freeformAspect.Height, freeformAspect.Width)
+                                                  : ScaledLength(value, freeformAspect.Width, freeformAspect.Height);
+                }
+            }
+            finally { settingCoordinates = false; }
+            RefreshMap();
+        }
+
+        private void SetShapeMode(ShapeKind shape)
+        {
+            if (busy || updating || draftShape == shape) return;
+            draftShape = shape;
+            Rectangle r = DraftBounds;
+            if (shape == ShapeKind.Square || shape == ShapeKind.Circle)
+            {
+                int side = Math.Min(r.Width, r.Height);
+                // Keep the new shape centered in the previous bounding box.
+                long centeredX = (long)r.X + (r.Width - side) / 2;
+                long centeredY = (long)r.Y + (r.Height - side) / 2;
+                r = new Rectangle((int)Math.Min(Int32.MaxValue, centeredX),
+                    (int)Math.Min(Int32.MaxValue, centeredY), side, side);
+            }
+            else if (shape == ShapeKind.Freeform && draftOutline != null && freeformAspect.Width > 0)
+            {
+                r.Height = ScaledLength(r.Width, freeformAspect.Height, freeformAspect.Width);
+            }
+            UpdateShapeButtons(shape);
+            SetBoundsFields(r);
+            if (shape == ShapeKind.Freeform && draftOutline == null)
+                SetStatus("Edit on screen to draw your outline.");
+            else if (shape == ShapeKind.Square || shape == ShapeKind.Circle)
+                SetStatus("Width and height are linked.");
+            else SetStatus("Ready to edit or capture.");
+        }
 
         private static Rectangle StarterBounds()
         {
@@ -261,6 +188,10 @@ namespace ScreenPin
                     initialBounds = preset.Bounds;
                     presets.SelectedIndex = settings.Presets.IndexOf(preset);
                 }
+                draftShape = preset == null ? ShapeKind.Rectangle : preset.Shape;
+                draftOutline = preset == null ? null : preset.Outline;
+                freeformAspect = draftShape == ShapeKind.Freeform ? initialBounds.Size : Size.Empty;
+                UpdateShapeButtons(draftShape);
                 nameBox.Text = initialName;
                 SetBoundsFields(initialBounds);
                 deleteButton.Enabled = current != null;
@@ -319,6 +250,11 @@ namespace ScreenPin
                 nameBox.Focus();
                 return false;
             }
+            if (draftShape == ShapeKind.Freeform && !ShapeGeometry.HasUsableOutline(draftOutline))
+            {
+                Report("Draw a freeform outline", "Choose Edit on screen, then drag around the area you want to capture.");
+                return false;
+            }
             Rectangle area = DraftBounds;
             if (!DesktopCapture.IsOnScreen(area))
             {
@@ -327,7 +263,7 @@ namespace ScreenPin
             }
             if (current == null || Dirty)
             {
-                CapturePreset edited = new CapturePreset { Name = name, Bounds = area };
+                CapturePreset edited = Draft();
                 if (!Persist(delegate {
                     if (current == null) settings.Presets.Add(edited);
                     else settings.Presets[settings.Presets.IndexOf(current)] = edited;
@@ -406,20 +342,25 @@ namespace ScreenPin
         {
             if (busy) return;
             busy = true;
-            Rectangle? chosen = null;
+            CapturePreset chosen = null;
+            CapturePreset initial = Draft();
             Exception failure = null;
             try
             {
                 Hide();
                 await Task.Delay(180);
-                chosen = DesktopCapture.PickRegion();
+                chosen = DesktopCapture.PickRegion(initial);
             }
             catch (Exception ex) { failure = ex; }
             finally { Show(); Activate(); busy = false; }
             if (failure != null) { Report("Could not select a region", failure.Message); return; }
-            if (chosen.HasValue)
+            if (chosen != null)
             {
-                SetBoundsFields(chosen.Value);
+                draftShape = chosen.Shape;
+                draftOutline = chosen.Outline;
+                freeformAspect = chosen.Shape == ShapeKind.Freeform ? chosen.Bounds.Size : Size.Empty;
+                UpdateShapeButtons(draftShape);
+                SetBoundsFields(chosen.Bounds);
                 SetStatus("Area selected. Save it or capture.");
             }
         }
@@ -445,12 +386,12 @@ namespace ScreenPin
             try
             {
                 if (!SaveDraft(true)) return;
-                Rectangle area = current.Bounds;
+                CapturePreset capture = current;
                 Directory.CreateDirectory(settings.OutputFolder);
                 string path = NewCapturePath();
                 if (hide) { Hide(); hidden = true; }
                 await Task.Delay(180);
-                DesktopCapture.SavePng(area, path);
+                DesktopCapture.SavePng(capture, path);
                 SetStatus("Saved PNG at " + DateTime.Now.ToString("T") + ".");
                 tip.SetToolTip(status, path);
             }
@@ -478,9 +419,22 @@ namespace ScreenPin
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            TryRegisterShortcut();
+        }
+
+        protected override void OnActivated(EventArgs e)
+        {
+            base.OnActivated(e);
+            if (!hotkeyReady) TryRegisterShortcut();
+        }
+
+        private void TryRegisterShortcut()
+        {
             const uint controlShiftNoRepeat = 0x0002 | 0x0004 | 0x4000;
             hotkeyReady = RegisterHotKey(Handle, HotkeyId, controlShiftNoRepeat, (uint)Keys.F8);
-            shortcut.Text = hotkeyReady ? "Shortcut   Ctrl + Shift + F8" : "Shortcut in use. Use Capture PNG.";
+            shortcut.Text = hotkeyReady ? "Ctrl + Shift + F8" : "Ctrl + Shift + F8   (in use)";
+            tip.SetToolTip(shortcut, hotkeyReady ? "Capture the selected region while ScreenPin is open."
+                : "Another app has this shortcut. Close the older instance of ScreenPin or use Capture PNG.");
         }
 
         protected override void OnHandleDestroyed(EventArgs e)
@@ -508,7 +462,7 @@ namespace ScreenPin
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { tip.Dispose(); headingFont.Dispose(); captionFont.Dispose(); buttonFont.Dispose(); }
+            if (disposing) { tip.Dispose(); DisposeStudio(); }
             base.Dispose(disposing);
         }
     }

@@ -12,6 +12,10 @@ The default destination is your Pictures folder under `ScreenPin`. Settings live
 
 Choose Rectangle, Square, Circle or Freeform, then **Edit on screen**. Drag inside a shape to move it or drag a corner to resize. Freeform accepts a traced outline. Circle and freeform captures have transparent backgrounds. Choose **Done** to return to the studio.
 
+## Square lock and shortcuts
+
+Square mode keeps both sides equal throughout a resize. To convert an existing rectangle, use **Lock to square** in the editor. **Change shortcut** checks availability with Windows before saving. If another global binding owns the keys, your previous shortcut stays active. Shortcuts handled inside individual programs may still overlap.
+
 ## Build
 
 From a Windows PowerShell prompt in this directory, run:

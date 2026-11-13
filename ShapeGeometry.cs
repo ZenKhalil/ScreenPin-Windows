@@ -13,6 +13,14 @@ namespace ScreenPin
     {
         public const int MaxVertices = 16384;
 
+        internal static Rectangle CenteredSquare(Rectangle bounds)
+        {
+            int side = Math.Min(bounds.Width, bounds.Height);
+            long x = (long)bounds.X + (bounds.Width - side) / 2;
+            long y = (long)bounds.Y + (bounds.Height - side) / 2;
+            return new Rectangle((int)Math.Min(Int32.MaxValue, x), (int)Math.Min(Int32.MaxValue, y), side, side);
+        }
+
         public static GraphicsPath Path(ShapeKind shape, RectangleF bounds, PointF[] outline)
         {
             GraphicsPath path = new GraphicsPath(FillMode.Alternate);

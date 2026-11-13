@@ -12,7 +12,7 @@ namespace ScreenPin
         private enum Gesture { Idle, Draw, Move, Resize }
         private readonly Rectangle desktop;
         private readonly Bitmap snapshot;
-        private readonly ShapeKind kind;
+        private ShapeKind kind;
         private readonly string presetName;
         private readonly Rectangle toolDisplay;
         private readonly List<Point> stroke = new List<Point>();
@@ -29,6 +29,7 @@ namespace ScreenPin
         private int corner;
         private Gesture gesture;
         private Rectangle tools, cancel, done;
+        private Button squareLock;
         private float scale = 1;
         private bool showTools = true;
         private string notice;
@@ -50,7 +51,7 @@ namespace ScreenPin
             {
                 box = initial.Bounds;
                 box.Offset(-desktop.X, -desktop.Y);
-                if (IsSymmetric) box.Size = new Size(Math.Min(box.Width, box.Height), Math.Min(box.Width, box.Height));
+                if (IsSymmetric) box = ShapeGeometry.CenteredSquare(box);
                 outline = initial.Outline;
             }
             AutoScaleMode = AutoScaleMode.None;
@@ -60,16 +61,65 @@ namespace ScreenPin
             KeyPreview = true;
             TopMost = true;
             DoubleBuffered = true;
-            Text = "Edit " + kind.ToString().ToLowerInvariant() + " on screen";
-            AccessibleName = Text;
+            UpdateWindowTitle();
             Bounds = desktop;
             Cursor = Cursors.Cross;
+            if (kind == ShapeKind.Rectangle)
+            {
+                squareLock = new Button { Name = "lockSquareButton", Text = "Lock to square", FlatStyle = FlatStyle.Flat,
+                    BackColor = Color.FromArgb(56, 57, 79), ForeColor = Color.White,
+                    Font = actionFont, Cursor = Cursors.Hand, UseVisualStyleBackColor = false,
+                    AccessibleName = "Lock to square", AccessibleDescription = "Set equal sides and lock the shape for this edit. Shortcut S." };
+                squareLock.FlatAppearance.BorderColor = Color.FromArgb(130, 123, 163);
+                squareLock.Click += delegate { LockSquare(); };
+                Controls.Add(squareLock);
+            }
             LayoutTools();
         }
 
         private bool IsSymmetric { get { return kind == ShapeKind.Square || kind == ShapeKind.Circle; } }
         private bool HasShape { get { return box.Width > 0 && box.Height > 0; } }
         private int Px(int size) { return (int)Math.Round(size * scale); }
+
+        private bool Covered(Rectangle local)
+        {
+            local.Offset(desktop.Location);
+            return DesktopCapture.IsOnScreen(local);
+        }
+
+        private void UpdateWindowTitle()
+        {
+            Text = "Edit " + kind.ToString().ToLowerInvariant() + " on screen";
+            AccessibleName = Text;
+        }
+
+        private void LockSquare()
+        {
+            if (gesture != Gesture.Idle || kind != ShapeKind.Rectangle) return;
+            if (HasShape)
+            {
+                box = ShapeGeometry.CenteredSquare(box);
+                if (!Covered(box))
+                {
+                    Point center = new Point(desktop.X + box.X + box.Width / 2, desktop.Y + box.Y + box.Height / 2);
+                    Rectangle display = Rectangle.Intersect(desktop, Screen.FromPoint(center).Bounds);
+                    display.Offset(-desktop.X, -desktop.Y);
+                    int side = Math.Min(box.Width, Math.Min(display.Width, display.Height));
+                    box = new Rectangle(Math.Max(display.Left, Math.Min(box.X, display.Right - side)),
+                        Math.Max(display.Top, Math.Min(box.Y, display.Bottom - side)), side, side);
+                }
+            }
+            kind = ShapeKind.Square;
+            notice = null;
+            UpdateWindowTitle();
+            LayoutTools();
+            Invalidate();
+        }
+
+        private void ShowSquareLock()
+        {
+            if (squareLock != null) squareLock.Visible = kind == ShapeKind.Rectangle && showTools && gesture == Gesture.Idle;
+        }
 
         protected override void OnShown(EventArgs e)
         {
@@ -83,7 +133,7 @@ namespace ScreenPin
         private void LayoutTools()
         {
             int margin = Math.Min(Px(16), Math.Max(1, toolDisplay.Width / 30));
-            int w = Math.Max(1, Math.Min(Px(700), toolDisplay.Width - margin * 2));
+            int w = Math.Max(1, Math.Min(Px(kind == ShapeKind.Rectangle ? 780 : 700), toolDisplay.Width - margin * 2));
             int h = Math.Min(Px(74), Math.Max(1, toolDisplay.Height - margin * 2));
             int x = toolDisplay.Left + (toolDisplay.Width - w) / 2;
             Rectangle top = new Rectangle(x, toolDisplay.Top + margin, w, h);
@@ -95,6 +145,12 @@ namespace ScreenPin
             done = new Rectangle(tools.Right - margin - buttonWidth,
                 tools.Top + (h - buttonHeight) / 2, buttonWidth, buttonHeight);
             cancel = new Rectangle(done.Left - Px(6) - buttonWidth, done.Y, buttonWidth, buttonHeight);
+            if (squareLock != null)
+            {
+                int lockWidth = Math.Min(Px(116), Math.Max(1, w / 3));
+                squareLock.Bounds = new Rectangle(cancel.Left - Px(8) - lockWidth, cancel.Top, lockWidth, buttonHeight);
+                ShowSquareLock();
+            }
         }
 
         private long ToolOverlap(Rectangle candidate)
@@ -160,6 +216,7 @@ namespace ScreenPin
             Point p = InDesktop(e.Location);
             if (showTools && done.Contains(p)) { AcceptShape(); return; }
             if (showTools && cancel.Contains(p)) { DialogResult = DialogResult.Cancel; return; }
+            if (showTools && tools.Contains(p)) return;
             press = cursorPoint = p;
             before = box;
             beforeOutline = outline;
@@ -169,6 +226,7 @@ namespace ScreenPin
             else if (Inside(p)) gesture = Gesture.Move;
             else
             {
+                if (IsSymmetric && !Covered(new Rectangle(p, new Size(1, 1)))) return;
                 gesture = Gesture.Draw;
                 outline = null;
                 stroke.Clear();
@@ -180,6 +238,7 @@ namespace ScreenPin
                 else box = new Rectangle(p, new Size(1, 1));
             }
             Capture = true;
+            ShowSquareLock();
             Invalidate();
         }
 
@@ -197,8 +256,7 @@ namespace ScreenPin
             Point last = cursorPoint;
             cursorPoint = p;
             if (gesture == Gesture.Move)
-                box.Location = new Point(Math.Max(0, Math.Min(desktop.Width - box.Width, before.X + p.X - press.X)),
-                                         Math.Max(0, Math.Min(desktop.Height - box.Height, before.Y + p.Y - press.Y)));
+                MoveBox(before.X + p.X - press.X, before.Y + p.Y - press.Y);
             else if (gesture == Gesture.Resize)
             {
                 Point start = CornerOf(before, corner);
@@ -216,6 +274,35 @@ namespace ScreenPin
             Invalidate(tools);
         }
 
+        private void MoveBox(int x, int y)
+        {
+            Rectangle target = new Rectangle(Math.Max(0, Math.Min(desktop.Width - box.Width, x)),
+                Math.Max(0, Math.Min(desktop.Height - box.Height, y)), box.Width, box.Height);
+            if (!IsSymmetric || Covered(target)) box = target;
+        }
+
+        private static Rectangle AnchoredBox(Point anchor, int sx, int sy, int width, int height)
+        {
+            return new Rectangle(sx > 0 ? anchor.X : anchor.X - width + 1,
+                                 sy > 0 ? anchor.Y : anchor.Y - height + 1, width, height);
+        }
+
+        private Rectangle FitSquare(Point anchor, int sx, int sy, int side)
+        {
+            Rectangle target = AnchoredBox(anchor, sx, sy, side, side);
+            if (Covered(target)) return target;
+            if (!Covered(AnchoredBox(anchor, sx, sy, 1, 1))) return before;
+            // All smaller squares share this anchor and are contained in the larger square.
+            int low = 1, high = side - 1;
+            while (low < high)
+            {
+                int middle = low + (high - low + 1) / 2;
+                if (Covered(AnchoredBox(anchor, sx, sy, middle, middle))) low = middle;
+                else high = middle - 1;
+            }
+            return AnchoredBox(anchor, sx, sy, low, low);
+        }
+
         private Rectangle DragBox(Point anchor, Point target, bool resizing)
         {
             int sx = target.X == anchor.X && resizing ? ((corner & 1) == 0 ? -1 : 1) : (target.X < anchor.X ? -1 : 1);
@@ -223,22 +310,22 @@ namespace ScreenPin
             int w = Math.Abs(target.X - anchor.X) + 1, h = Math.Abs(target.Y - anchor.Y) + 1;
             int maxW = sx > 0 ? desktop.Width - anchor.X : anchor.X + 1;
             int maxH = sy > 0 ? desktop.Height - anchor.Y : anchor.Y + 1;
-            if (IsSymmetric || (resizing && kind == ShapeKind.Freeform))
+            if (IsSymmetric)
             {
-                if (!resizing) w = h = Math.Min(Math.Max(w, h), Math.Min(maxW, maxH));
-                else
-                {
-                    double factorX = (double)w / before.Width, factorY = (double)h / before.Height;
-                    // The axis with the larger relative change drives the resize, so a
-                    // horizontal drag can shrink a square without also moving the mouse up.
-                    double factor = Math.Abs(factorX - 1) >= Math.Abs(factorY - 1) ? factorX : factorY;
-                    factor = Math.Min(factor, Math.Min((double)maxW / before.Width, (double)maxH / before.Height));
-                    w = Math.Max(1, Math.Min(maxW, (int)Math.Round(before.Width * factor)));
-                    h = Math.Max(1, Math.Min(maxH, (int)Math.Round(before.Height * factor)));
-                }
+                int side = Math.Max(w, h);
+                if (resizing)
+                    side = Math.Abs(w - before.Width) >= Math.Abs(h - before.Width) ? w : h;
+                return FitSquare(anchor, sx, sy, Math.Min(side, Math.Min(maxW, maxH)));
             }
-            return new Rectangle(sx > 0 ? anchor.X : anchor.X - w + 1,
-                                 sy > 0 ? anchor.Y : anchor.Y - h + 1, w, h);
+            else if (resizing && kind == ShapeKind.Freeform)
+            {
+                double factorX = (double)w / before.Width, factorY = (double)h / before.Height;
+                double factor = Math.Abs(factorX - 1) >= Math.Abs(factorY - 1) ? factorX : factorY;
+                factor = Math.Min(factor, Math.Min((double)maxW / before.Width, (double)maxH / before.Height));
+                w = Math.Max(1, Math.Min(maxW, (int)Math.Round(before.Width * factor)));
+                h = Math.Max(1, Math.Min(maxH, (int)Math.Round(before.Height * factor)));
+            }
+            return AnchoredBox(anchor, sx, sy, w, h);
         }
 
         private void AddSample(Point p)
@@ -304,13 +391,14 @@ namespace ScreenPin
         private void AcceptShape()
         {
             if (gesture != Gesture.Idle) return;
-            if (!HasShape) { notice = "Draw a shape first."; showTools = true; Invalidate(); return; }
+            if (!HasShape) { notice = "Draw a shape first."; showTools = true; ShowSquareLock(); Invalidate(); return; }
             Rectangle global = box;
             global.Offset(desktop.Location);
             if (!DesktopCapture.IsOnScreen(global))
             {
                 notice = "Move the shape onto your connected displays.";
                 showTools = true;
+                ShowSquareLock();
                 Invalidate();
                 return;
             }
@@ -325,7 +413,8 @@ namespace ScreenPin
             if (keyData == Keys.Enter) { AcceptShape(); return true; }
             if (gesture == Gesture.Idle)
             {
-                if (keyData == Keys.H) { showTools = !showTools; Invalidate(); return true; }
+                if (keyData == Keys.H) { showTools = !showTools; ShowSquareLock(); Invalidate(); return true; }
+                if (keyData == Keys.S && kind == ShapeKind.Rectangle) { LockSquare(); return true; }
                 if (keyData == Keys.R)
                 {
                     box = Rectangle.Empty; outline = null; notice = null;
@@ -337,8 +426,7 @@ namespace ScreenPin
                     int step = (keyData & Keys.Shift) != 0 ? 10 : 1;
                     int x = key == Keys.Left ? -step : (key == Keys.Right ? step : 0);
                     int y = key == Keys.Up ? -step : (key == Keys.Down ? step : 0);
-                    box.Location = new Point(Math.Max(0, Math.Min(desktop.Width - box.Width, box.X + x)),
-                                             Math.Max(0, Math.Min(desktop.Height - box.Height, box.Y + y)));
+                    MoveBox(box.X + x, box.Y + y);
                     notice = null; LayoutTools(); Invalidate(); return true;
                 }
             }
@@ -373,6 +461,16 @@ namespace ScreenPin
                 using (Pen pen = new Pen(Accent, Math.Max(2, Px(2))) { LineJoin = LineJoin.Round })
                     g.DrawLines(pen, stroke.ToArray());
             if (showTools && gesture == Gesture.Idle) DrawTools(g);
+            else if (showTools && kind == ShapeKind.Square && HasShape)
+            {
+                string size = box.Width + " × " + box.Height + " px  ·  1:1 locked";
+                Size textSize = TextRenderer.MeasureText(size, actionFont);
+                int width = Math.Min(tools.Width, textSize.Width + Px(24));
+                int height = Math.Min(tools.Height, textSize.Height + Px(12));
+                Rectangle badge = new Rectangle(tools.Left + (tools.Width - width) / 2,
+                    tools.Top + (tools.Height - height) / 2, width, height);
+                PaintAction(g, badge, size, Color.FromArgb(32, 33, 55), Accent);
+            }
         }
 
         private void DrawHandles(Graphics g)
@@ -411,8 +509,10 @@ namespace ScreenPin
                 g.FillPath(background, card);
                 g.DrawPath(border, card);
             }
-            int x = tools.Left + Px(16), w = Math.Max(0, cancel.Left - x - Px(6));
-            string heading = kind.ToString() + (HasShape ? "    " + box.Width + " × " + box.Height + " px" : "");
+            int firstAction = kind == ShapeKind.Rectangle ? squareLock.Left : cancel.Left;
+            int x = tools.Left + Px(16), w = Math.Max(0, firstAction - x - Px(6));
+            string shapeLabel = kind == ShapeKind.Square ? "Square · 1:1 locked" : kind.ToString();
+            string heading = shapeLabel + (HasShape ? "    " + box.Width + " × " + box.Height + " px" : "");
             string hint = notice ?? (HasShape ? "Drag to move • Drag a corner to resize • R redraws • H hides tools"
                 : (kind == ShapeKind.Freeform ? "Trace an outline and release • H hides tools" : "Drag to draw an area • H hides tools"));
             TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding |

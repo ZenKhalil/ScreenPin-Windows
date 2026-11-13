@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 namespace ScreenPin
 {
-    internal enum StudioGlyph { None, Rectangle, Square, Circle, Freeform, Edit, Camera, Plus, Delete, Save, Folder, Keys }
+    internal enum StudioGlyph { None, Rectangle, Square, Circle, Freeform, Check, Edit, Camera, Plus, Delete, Save, Folder, Keys }
 
     internal static class StudioArt
     {
@@ -44,6 +44,8 @@ namespace ScreenPin
                 p.LineJoin = LineJoin.Round;
                 switch (glyph)
                 {
+                    case StudioGlyph.Check:
+                        g.DrawLines(p,new PointF[]{new PointF(4,12),new PointF(9,17),new PointF(20,6)}); break;
                     case StudioGlyph.Rectangle: g.DrawRectangle(p, 2.5f, 5.5f, 19f, 13f); break;
                     case StudioGlyph.Square: g.DrawRectangle(p, 4.6f, 4.6f, 14.8f, 14.8f); break;
                     case StudioGlyph.Circle: g.DrawEllipse(p, 4, 4, 16, 16); break;
@@ -123,11 +125,12 @@ namespace ScreenPin
             g.Clear(background);
             float s = g.DpiX / 96f;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            Color bg = Primary ? StudioArt.Violet : Selected ? StudioArt.Pale : Subtle ? background : Color.White;
-            Color edge = Primary ? bg : Selected ? StudioArt.Violet : Subtle ? bg : StudioArt.Border;
-            Color fg = Primary ? Color.White : Selected ? Color.FromArgb(74,55,174) : StudioArt.Ink;
-            if (hovered && Enabled) { bg = Primary ? Color.FromArgb(86,66,194) : Color.FromArgb(234,230,252); edge = Primary ? bg : StudioArt.Violet; }
-            if (pressed && Enabled) bg = Primary ? Color.FromArgb(71,53,166) : Color.FromArgb(223,218,249);
+            bool emphasized = Primary || Selected;
+            Color bg = emphasized ? StudioArt.Violet : Subtle ? background : Color.White;
+            Color edge = emphasized || Subtle ? bg : StudioArt.Border;
+            Color fg = emphasized ? Color.White : StudioArt.Ink;
+            if (hovered && Enabled) { bg = emphasized ? Color.FromArgb(86,66,194) : StudioArt.Pale; edge = emphasized ? bg : StudioArt.Violet; }
+            if (pressed && Enabled) bg = emphasized ? Color.FromArgb(71,53,166) : Color.FromArgb(223,218,249);
             if (!Enabled) { fg = Color.FromArgb(145,142,157); bg = Color.FromArgb(247,246,249); edge = StudioArt.Border; }
             if (Width<3 || Height<3) return;
             RectangleF outer = new RectangleF(s,s,Width-2*s-1,Height-2*s-1);
@@ -146,7 +149,8 @@ namespace ScreenPin
             int content = textW + iconSize + gap;
             if (hasText && content > Width - 7*s) { iconSize = gap = 0; content = textW; }
             int start = Math.Max(2,(Width-content)/2);
-            if (iconSize > 0) StudioArt.DrawGlyph(g,Glyph,new RectangleF(start,(Height-iconSize)/2f,iconSize,iconSize),fg);
+            if (iconSize > 0) StudioArt.DrawGlyph(g,Selected ? StudioGlyph.Check : Glyph,
+                new RectangleF(start,(Height-iconSize)/2f,iconSize,iconSize),fg);
             if (hasText)
             {
                 Rectangle textBounds = new Rectangle(start+iconSize+gap, 0, Math.Max(1, Width-start-iconSize-gap-2), Height);
@@ -157,7 +161,7 @@ namespace ScreenPin
             {
                 RectangleF focus=outer; focus.Inflate(-3*s,-3*s);
                 using (GraphicsPath p = StudioArt.Rounded(focus,5*s))
-                using (Pen pen = new Pen(Primary ? Color.White : StudioArt.Violet,s))
+                using (Pen pen = new Pen(emphasized ? Color.White : StudioArt.Violet,s))
                 { pen.DashStyle = DashStyle.Dot; g.DrawPath(pen,p); }
             }
         }
@@ -203,6 +207,7 @@ namespace ScreenPin
         private readonly Dictionary<ShapeKind,StudioButton> shapeButtons = new Dictionary<ShapeKind,StudioButton>();
         private readonly List<Font> studioFonts = new List<Font>();
         private Font titleTypeface, sectionTypeface, bodyTypeface, labelTypeface, actionTypeface;
+        private Label captureShapeHeading;
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
@@ -250,7 +255,7 @@ namespace ScreenPin
             root.BackColor=Color.White;
             Controls.Add(root);
 
-            TableLayoutPanel header=Grid(new float[]{43,-1,225},new float[]{-1});
+            TableLayoutPanel header=Grid(new float[]{43,170,-1,153},new float[]{-1});
             header.Padding=new Padding(23,0,23,0);
             header.BackColor=Color.White;
             Panel logo=new Panel {Dock=DockStyle.Fill,Margin=Padding.Empty};
@@ -261,10 +266,13 @@ namespace ScreenPin
             };
             header.Controls.Add(logo,0,0);
             header.Controls.Add(StudioLabel("ScreenPin",titleTypeface,StudioArt.Ink),1,0);
-            Panel keys=new Panel{Dock=DockStyle.Fill,Margin=Padding.Empty,BackColor=Color.White};
+            shortcut.Name="shortcutLabel";
             shortcut.Dock=DockStyle.Fill; shortcut.Font=labelTypeface; shortcut.ForeColor=StudioArt.Muted;
-            shortcut.TextAlign=ContentAlignment.MiddleRight; shortcut.AutoEllipsis=true; shortcut.Margin=Padding.Empty;
-            keys.Controls.Add(shortcut); header.Controls.Add(keys,2,0);
+            shortcut.TextAlign=ContentAlignment.MiddleRight; shortcut.AutoEllipsis=false; shortcut.Margin=new Padding(0,0,10,0);
+            header.Controls.Add(shortcut,2,0);
+            StudioButton changeShortcut=ActionButton("changeShortcutButton","Change shortcut",StudioGlyph.Keys,ChangeShortcutClicked);
+            changeShortcut.Margin=new Padding(0,16,0,16);
+            header.Controls.Add(changeShortcut,3,0);
             root.Controls.Add(header,0,0);
 
             TableLayoutPanel workspace=Grid(new float[]{-62,-38},new float[]{-1});
@@ -274,7 +282,9 @@ namespace ScreenPin
             left.BackColor=Color.White; left.Padding=new Padding(23,10,19,16);
             workspace.Controls.Add(left,0,0);
             TableLayoutPanel areaHeader=Grid(new float[]{-1,145},new float[]{-1});
-            areaHeader.Controls.Add(StudioLabel("Capture area",sectionTypeface,StudioArt.Ink),0,0);
+            captureShapeHeading=StudioLabel("Rectangle",sectionTypeface,StudioArt.Ink);
+            captureShapeHeading.Name="captureShapeHeading";
+            areaHeader.Controls.Add(captureShapeHeading,0,0);
             StudioButton pick=ActionButton("pickButton","Edit on screen",StudioGlyph.Edit,PickClicked);
             areaHeader.Controls.Add(pick,1,0); left.Controls.Add(areaHeader,0,0);
             map.Margin=Padding.Empty; left.Controls.Add(map,0,2);
@@ -367,6 +377,7 @@ namespace ScreenPin
 
         private void UpdateShapeButtons(ShapeKind shape)
         {
+            captureShapeHeading.Text=shape==ShapeKind.Square ? "Square · 1:1 locked" : shape.ToString();
             foreach(KeyValuePair<ShapeKind,StudioButton> item in shapeButtons)
             {
                 item.Value.Selected = item.Key==shape;

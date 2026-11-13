@@ -13,7 +13,6 @@ namespace ScreenPin
 {
     internal sealed partial class MainForm : Form
     {
-        private const int HotkeyId = 4078;
         private readonly AppSettings settings;
         private readonly ComboBox presets = new ComboBox();
         private readonly TextBox nameBox = new TextBox();
@@ -26,6 +25,7 @@ namespace ScreenPin
         private Button deleteButton;
         private CapturePreset current;
         private Rectangle initialBounds;
+        private ShapeKind initialShape;
         private ShapeKind draftShape;
         private PointF[] draftOutline;
         private Size freeformAspect;
@@ -33,11 +33,9 @@ namespace ScreenPin
         private string initialName;
         private bool updating;
         private bool busy;
-        private bool hotkeyReady;
+        private ShortcutRegistration registration;
         private bool passiveRestore;
 
-        [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
-        [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr window, int id);
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y,
@@ -72,11 +70,11 @@ namespace ScreenPin
         {
             get
             {
-                ShapeKind originalShape = current == null ? ShapeKind.Rectangle : current.Shape;
-                if (nameBox.Text.Trim() != initialName || DraftBounds != initialBounds || draftShape != originalShape)
+                if (nameBox.Text.Trim() != initialName || DraftBounds != initialBounds || draftShape != initialShape)
                     return true;
-                return draftShape == ShapeKind.Freeform && !Object.ReferenceEquals(draftOutline, current.Outline) &&
-                    !(draftOutline ?? new PointF[0]).SequenceEqual(current.Outline ?? new PointF[0]);
+                PointF[] originalOutline = current == null ? null : current.Outline;
+                return draftShape == ShapeKind.Freeform && !Object.ReferenceEquals(draftOutline, originalOutline) &&
+                    !(draftOutline ?? new PointF[0]).SequenceEqual(originalOutline ?? new PointF[0]);
             }
         }
 
@@ -137,12 +135,7 @@ namespace ScreenPin
             Rectangle r = DraftBounds;
             if (shape == ShapeKind.Square || shape == ShapeKind.Circle)
             {
-                int side = Math.Min(r.Width, r.Height);
-                // Keep the new shape centered in the previous bounding box.
-                long centeredX = (long)r.X + (r.Width - side) / 2;
-                long centeredY = (long)r.Y + (r.Height - side) / 2;
-                r = new Rectangle((int)Math.Min(Int32.MaxValue, centeredX),
-                    (int)Math.Min(Int32.MaxValue, centeredY), side, side);
+                r = ShapeGeometry.CenteredSquare(r);
             }
             else if (shape == ShapeKind.Freeform && draftOutline != null && freeformAspect.Width > 0)
             {
@@ -165,12 +158,13 @@ namespace ScreenPin
                 display.Top + (display.Height - h) / 2, w, h);
         }
 
-        private void ShowPreset(CapturePreset preset)
+        private void ShowPreset(CapturePreset preset, ShapeKind newPresetShape = ShapeKind.Rectangle)
         {
             updating = true;
             try
             {
                 current = preset;
+                initialShape = preset == null ? newPresetShape : preset.Shape;
                 presets.Items.Clear();
                 foreach (CapturePreset p in settings.Presets) presets.Items.Add(p.Name);
                 if (preset == null)
@@ -180,6 +174,8 @@ namespace ScreenPin
                         StringComparison.OrdinalIgnoreCase))) index++;
                     initialName = "Region " + index;
                     initialBounds = StarterBounds();
+                    if (initialShape == ShapeKind.Square || initialShape == ShapeKind.Circle)
+                        initialBounds = ShapeGeometry.CenteredSquare(initialBounds);
                     presets.SelectedIndex = presets.Items.Add("(New region)");
                 }
                 else
@@ -188,7 +184,7 @@ namespace ScreenPin
                     initialBounds = preset.Bounds;
                     presets.SelectedIndex = settings.Presets.IndexOf(preset);
                 }
-                draftShape = preset == null ? ShapeKind.Rectangle : preset.Shape;
+                draftShape = initialShape;
                 draftOutline = preset == null ? null : preset.Outline;
                 freeformAspect = draftShape == ShapeKind.Freeform ? initialBounds.Size : Size.Empty;
                 UpdateShapeButtons(draftShape);
@@ -301,8 +297,9 @@ namespace ScreenPin
 
         private void NewClicked(object sender, EventArgs e)
         {
+            ShapeKind tool = draftShape;
             if (!CanLeaveDraft()) return;
-            ShowPreset(null);
+            ShowPreset(null, tool);
             nameBox.Focus();
             nameBox.SelectAll();
         }
@@ -315,7 +312,7 @@ namespace ScreenPin
                 MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             CapturePreset next = settings.Presets.FirstOrDefault(p => p != current);
             if (Persist(delegate { settings.Presets.Remove(current); settings.SelectedName = next == null ? "" : next.Name; }))
-                ShowPreset(next);
+                ShowPreset(next, draftShape);
         }
 
         private void ChooseFolder(object sender, EventArgs e)
@@ -419,36 +416,74 @@ namespace ScreenPin
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            registration = new ShortcutRegistration(Handle);
             TryRegisterShortcut();
         }
 
         protected override void OnActivated(EventArgs e)
         {
             base.OnActivated(e);
-            if (!hotkeyReady) TryRegisterShortcut();
+            if (!busy && registration != null && !registration.IsRegistered) TryRegisterShortcut();
         }
 
         private void TryRegisterShortcut()
         {
-            const uint controlShiftNoRepeat = 0x0002 | 0x0004 | 0x4000;
-            hotkeyReady = RegisterHotKey(Handle, HotkeyId, controlShiftNoRepeat, (uint)Keys.F8);
-            shortcut.Text = hotkeyReady ? "Ctrl + Shift + F8" : "Ctrl + Shift + F8   (in use)";
-            tip.SetToolTip(shortcut, hotkeyReady ? "Capture the selected region while ScreenPin is open."
-                : "Another app has this shortcut. Close the older instance of ScreenPin or use Capture PNG.");
+            string error;
+            registration.TrySet(settings.Shortcut, null, out error);
+            DisplayShortcut(error);
+        }
+
+        private void DisplayShortcut(string error)
+        {
+            bool active = registration != null && registration.IsRegistered;
+            shortcut.Text = settings.Shortcut.ToString() + (active ? "" : "  (unavailable)");
+            tip.SetToolTip(shortcut, active ? "Capture the selected region while ScreenPin is open." : error);
+        }
+
+        private void ChangeShortcutClicked(object sender, EventArgs e)
+        {
+            if (busy || registration == null) return;
+            busy = true;
+            try
+            {
+                using (ShortcutDialog dialog = new ShortcutDialog(settings.Shortcut, ApplyShortcut))
+                {
+                    if (dialog.ShowDialog(this) == DialogResult.OK)
+                        SetStatus("Capture shortcut saved.");
+                }
+            }
+            finally { busy = false; }
+        }
+
+        private string ApplyShortcut(CaptureShortcut candidate)
+        {
+            CaptureShortcut previous = settings.Shortcut;
+            string error;
+            bool applied = registration.TrySet(candidate, delegate {
+                if (candidate.Equals(previous)) return;
+                settings.Shortcut = candidate;
+                try { settings.Save(); }
+                catch { settings.Shortcut = previous; throw; }
+            }, out error);
+            if (applied) DisplayShortcut(null);
+            return applied ? null : error;
         }
 
         protected override void OnHandleDestroyed(EventArgs e)
         {
-            if (hotkeyReady) UnregisterHotKey(Handle, HotkeyId);
-            hotkeyReady = false;
+            if (registration != null) { registration.Dispose(); registration = null; }
             base.OnHandleDestroyed(e);
         }
 
         protected override void WndProc(ref Message msg)
         {
-            if (msg.Msg == 0x0312 && msg.WParam.ToInt32() == HotkeyId)
+            if (msg.Msg == 0x0312 && registration != null && registration.Handles(msg.WParam, msg.LParam))
             {
-                if (!busy && IsWindowEnabled(Handle)) BeginInvoke(new Action(delegate { CaptureClicked(this, EventArgs.Empty); }));
+                IntPtr id = msg.WParam, chord = msg.LParam;
+                if (!busy && IsWindowEnabled(Handle)) BeginInvoke(new Action(delegate {
+                    if (!busy && registration != null && registration.Handles(id, chord) && IsWindowEnabled(Handle))
+                        CaptureClicked(this, EventArgs.Empty);
+                }));
                 return;
             }
             base.WndProc(ref msg);

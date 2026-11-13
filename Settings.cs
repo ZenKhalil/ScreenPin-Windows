@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Windows.Forms;
 using System.Xml;
 
 namespace ScreenPin
@@ -26,12 +27,14 @@ namespace ScreenPin
         public List<CapturePreset> Presets { get; private set; }
         public string SelectedName { get; set; }
         public string OutputFolder { get; set; }
+        public CaptureShortcut Shortcut { get; set; }
 
         private AppSettings(string path)
         {
             settingsPath = Path.GetFullPath(path);
             Presets = new List<CapturePreset>();
             SelectedName = "";
+            Shortcut = CaptureShortcut.Default;
             string pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures,
                 Environment.SpecialFolderOption.DoNotVerify);
             if (String.IsNullOrEmpty(pictures))
@@ -129,6 +132,14 @@ namespace ScreenPin
 
             OutputFolder = root.GetAttribute("outputFolder");
             SelectedName = root.GetAttribute("selected");
+            uint modifiers;
+            int key;
+            if (UInt32.TryParse(root.GetAttribute("shortcutModifiers"), NumberStyles.None, CultureInfo.InvariantCulture, out modifiers) &&
+                Int32.TryParse(root.GetAttribute("shortcutKey"), NumberStyles.None, CultureInfo.InvariantCulture, out key))
+            {
+                CaptureShortcut saved = new CaptureShortcut(modifiers, (Keys)key);
+                if (saved.IsValid) Shortcut = saved;
+            }
             foreach (XmlNode child in root.ChildNodes)
             {
                 if (child.NodeType == XmlNodeType.Comment) continue;
@@ -152,6 +163,7 @@ namespace ScreenPin
 
         private void Validate()
         {
+            if (!Shortcut.IsValid) throw new InvalidDataException(Shortcut.ValidationError);
             if (String.IsNullOrWhiteSpace(OutputFolder) || OutputFolder.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
                 throw new InvalidDataException("Choose a valid screenshot folder.");
             string root = Path.GetPathRoot(OutputFolder);
@@ -180,6 +192,8 @@ namespace ScreenPin
                     writer.WriteAttributeString("version", "2");
                     writer.WriteAttributeString("outputFolder", OutputFolder);
                     writer.WriteAttributeString("selected", SelectedName ?? "");
+                    writer.WriteAttributeString("shortcutModifiers", XmlConvert.ToString(Shortcut.Modifiers));
+                    writer.WriteAttributeString("shortcutKey", XmlConvert.ToString((int)Shortcut.Key));
                     foreach (CapturePreset preset in Presets)
                     {
                         writer.WriteStartElement("preset");
